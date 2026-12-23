@@ -1,0 +1,170 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: support-postgres
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-support_tickets}
+      POSTGRES_USER: ${POSTGRES_USER:-support_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-support_password_change_me}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./db/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-support_user} -d ${POSTGRES_DB:-support_tickets}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - support-net
+
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    container_name: support-rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:-support_mq}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS:-support_mq_password_change_me}
+    ports:
+      - "${RABBITMQ_PORT:-5672}:5672"
+      - "${RABBITMQ_MANAGEMENT_PORT:-15672}:15672"
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    networks:
+      - support-net
+
+  support-api:
+    build:
+      context: .
+      dockerfile: src/Support.Api/Dockerfile
+    container_name: support-api
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ConnectionStrings__DefaultConnection: Host=postgres;Port=5432;Database=${POSTGRES_DB:-support_tickets};Username=${POSTGRES_USER:-support_user};Password=${POSTGRES_PASSWORD:-support_password_change_me}
+      RabbitMq__Host: rabbitmq
+      RabbitMq__Port: 5672
+      RabbitMq__VirtualHost: /
+      RabbitMq__Username: ${RABBITMQ_DEFAULT_USER:-support_mq}
+      RabbitMq__Password: ${RABBITMQ_DEFAULT_PASS:-support_mq_password_change_me}
+      RabbitMq__MaxRetries: ${RABBITMQ_MAX_RETRIES:-3}
+      RabbitMq__RetryDelayMs: ${RABBITMQ_RETRY_DELAY_MS:-5000}
+      Cors__AllowedOrigins: ${CORS_ALLOWED_ORIGINS:-http://localhost:5085,http://127.0.0.1:5085}
+    ports:
+      - "${SUPPORT_API_PORT:-5080}:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    restart: unless-stopped
+    networks:
+      - support-net
+
+  assignment-worker:
+    build:
+      context: .
+      dockerfile: src/Assignment.Worker/Dockerfile
+    container_name: support-assignment-worker
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ConnectionStrings__DefaultConnection: Host=postgres;Port=5432;Database=${POSTGRES_DB:-support_tickets};Username=${POSTGRES_USER:-support_user};Password=${POSTGRES_PASSWORD:-support_password_change_me}
+      RabbitMq__Host: rabbitmq
+      RabbitMq__Port: 5672
+      RabbitMq__VirtualHost: /
+      RabbitMq__Username: ${RABBITMQ_DEFAULT_USER:-support_mq}
+      RabbitMq__Password: ${RABBITMQ_DEFAULT_PASS:-support_mq_password_change_me}
+      RabbitMq__MaxRetries: ${RABBITMQ_MAX_RETRIES:-3}
+      RabbitMq__RetryDelayMs: ${RABBITMQ_RETRY_DELAY_MS:-5000}
+    ports:
+      - "${ASSIGNMENT_WORKER_PORT:-5082}:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      support-api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    restart: unless-stopped
+    networks:
+      - support-net
+
+  notification-service:
+    build:
+      context: .
+      dockerfile: src/Notification.Service/Dockerfile
+    container_name: support-notification-service
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      RabbitMq__Host: rabbitmq
+      RabbitMq__Port: 5672
+      RabbitMq__VirtualHost: /
+      RabbitMq__Username: ${RABBITMQ_DEFAULT_USER:-support_mq}
+      RabbitMq__Password: ${RABBITMQ_DEFAULT_PASS:-support_mq_password_change_me}
+      RabbitMq__MaxRetries: ${RABBITMQ_MAX_RETRIES:-3}
+      RabbitMq__RetryDelayMs: ${RABBITMQ_RETRY_DELAY_MS:-5000}
+      Cors__AllowedOrigins: ${CORS_ALLOWED_ORIGINS:-http://localhost:5085,http://127.0.0.1:5085}
+    ports:
+      - "${NOTIFICATION_SERVICE_PORT:-5081}:8080"
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    restart: unless-stopped
+    networks:
+      - support-net
+
+  client-web:
+    build:
+      context: .
+      dockerfile: src/Client.Web/Dockerfile
+    container_name: support-client-web
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ClientConfig__ApiBaseUrl: ${PUBLIC_API_BASE_URL:-http://localhost:5080}
+      ClientConfig__SignalRHubUrl: ${PUBLIC_SIGNALR_HUB_URL:-http://localhost:5081/hubs/support}
+      ClientConfig__NotificationApiUrl: ${PUBLIC_NOTIFICATION_API_URL:-http://localhost:5081}
+    ports:
+      - "${CLIENT_WEB_PORT:-5085}:8080"
+    depends_on:
+      support-api:
+        condition: service_healthy
+      notification-service:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+    networks:
+      - support-net
+
+volumes:
+  postgres_data:
+  rabbitmq_data:
+
+networks:
+  support-net:
+    driver: bridge
