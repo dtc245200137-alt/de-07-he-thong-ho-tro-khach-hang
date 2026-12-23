@@ -1,0 +1,23 @@
+# Build artifacts
+bin/
+obj/
+out/
+dist/
+TestResults/
+
+# IDE / OS
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+.DS_Store
+Thumbs.db
+
+# Environment secrets
+.env
+*.local.json
+
+# Logs & temporary files
+*.log
+logs/
