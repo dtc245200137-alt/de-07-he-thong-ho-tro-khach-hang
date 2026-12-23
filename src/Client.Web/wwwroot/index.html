@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Hệ thống hỗ trợ yêu cầu khách hàng — Đề tài 07</title>
+  <link rel="stylesheet" href="styles.css" />
+  <script src="https://cdn.jsdelivr.net/npm/@microsoft/signalr@8.0.7/dist/browser/signalr.min.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo">07</div>
+      <div>
+        <h1>Customer Support Ticket System</h1>
+        <p class="subtitle">REST API • RabbitMQ • Assignment Worker • SignalR • PostgreSQL</p>
+      </div>
+    </div>
+    <div class="topbar-controls">
+      <label class="user-switcher">
+        <span>Người dùng:</span>
+        <input id="activeUserId" type="text" value="alice" placeholder="userId" />
+        <button id="reconnectBtn" class="btn btn-secondary btn-sm">Kết nối</button>
+      </label>
+      <div id="signalrStatus" class="status-pill status-disconnected">
+        <span class="dot"></span> SignalR: Disconnected
+      </div>
+    </div>
+  </header>
+
+  <main class="layout">
+    <!-- Left Column: Create Ticket -->
+    <section class="card">
+      <h2>Tạo yêu cầu mới</h2>
+      <form id="createTicketForm" class="form-stack">
+        <div class="grid-2">
+          <label>
+            Mã người gửi (userId)
+            <input id="requesterId" type="text" required value="alice" />
+          </label>
+          <label>
+            Tên người gửi
+            <input id="requesterName" type="text" required value="Nguyễn Alice" />
+          </label>
+        </div>
+        <label>
+          Tiêu đề yêu cầu
+          <input id="title" type="text" required placeholder="VD: Không thể đăng nhập bằng mật khẩu mới" />
+        </label>
+        <label>
+          Nội dung chi tiết
+          <textarea id="description" rows="4" required placeholder="Mô tả vấn đề gặp phải (thử từ khóa: thanh toán, mật khẩu, lỗi hệ thống)..."></textarea>
+        </label>
+        <label>
+          Mức độ ưu tiên
+          <select id="priority">
+            <option value="Low">Low (Thấp)</option>
+            <option value="Medium" selected>Medium (Trung bình)</option>
+            <option value="High">High (Cao)</option>
+            <option value="Critical">Critical (Khẩn cấp)</option>
+          </select>
+        </label>
+        <button type="submit" class="btn btn-primary">Gửi yêu cầu hỗ trợ</button>
+        <p id="createFeedback" class="feedback"></p>
+      </form>
+
+      <div class="divider"></div>
+      <h3>Gợi ý kiểm thử nhanh</h3>
+      <div class="preset-row">
+        <button class="btn btn-ghost btn-sm" data-preset="security">Bảo mật / Login</button>
+        <button class="btn btn-ghost btn-sm" data-preset="billing">Thanh toán</button>
+        <button class="btn btn-ghost btn-sm" data-preset="incident">Sự cố / Critical</button>
+        <button class="btn btn-ghost btn-sm" data-preset="poison">Test DLQ</button>
+      </div>
+    </section>
+
+    <!-- Center Column: Tickets List + Detail -->
+    <section class="card span-center">
+      <div class="section-header">
+        <h2>Danh sách yêu cầu (<span id="ticketCount">0</span>)</h2>
+        <div class="filters">
+          <input id="searchInput" type="search" placeholder="Tìm kiếm..." />
+          <select id="statusFilter">
+            <option value="">Tất cả trạng thái</option>
+            <option value="New">New</option>
+            <option value="Assigned">Assigned</option>
+            <option value="InProgress">InProgress</option>
+            <option value="Resolved">Resolved</option>
+          </select>
+          <select id="priorityFilter">
+            <option value="">Tất cả ưu tiên</option>
+            <option value="Low">Low</option>
+            <option value="Medium">Medium</option>
+            <option value="High">High</option>
+            <option value="Critical">Critical</option>
+          </select>
+          <button id="refreshBtn" class="btn btn-secondary btn-sm">Tải lại</button>
+        </div>
+      </div>
+
+      <div id="ticketList" class="ticket-list">
+        <div class="empty">Đang tải danh sách yêu cầu...</div>
+      </div>
+
+      <div id="ticketDetail" class="detail-panel hidden">
+        <div class="detail-header">
+          <div>
+            <h3 id="detailTitle"></h3>
+            <p class="muted" id="detailMeta"></p>
+          </div>
+          <button id="closeDetailBtn" class="btn btn-ghost btn-sm">Đóng</button>
+        </div>
+        <p id="detailDescription" class="detail-desc"></p>
+        <div id="detailBadges" class="badge-row"></div>
+
+        <div class="transition-box">
+          <h4>Cập nhật trạng thái</h4>
+          <div class="grid-2">
+            <input id="transitionActor" type="text" placeholder="Người thực hiện (actor)" value="support-agent" />
+            <input id="transitionNote" type="text" placeholder="Ghi chú thay đổi..." />
+          </div>
+          <div id="transitionButtons" class="preset-row"></div>
+          <p id="transitionFeedback" class="feedback"></p>
+        </div>
+
+        <h4>Lịch sử thay đổi (TicketHistory)</h4>
+        <ul id="detailHistory" class="timeline"></ul>
+      </div>
+    </section>
+
+    <!-- Right Column: Realtime SignalR Feed -->
+    <section class="card">
+      <div class="section-header">
+        <h2>Thông báo Realtime</h2>
+        <button id="clearFeedBtn" class="btn btn-ghost btn-sm">Xóa</button>
+      </div>
+      <p class="muted small">Sự kiện nhận trực tiếp từ <code>Notification.Service</code> qua SignalR Hub.</p>
+      <ul id="notificationFeed" class="feed-list">
+        <li class="empty">Chưa có sự kiện mới...</li>
+      </ul>
+    </section>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>
